@@ -12,10 +12,18 @@ import {
 	Text,
 	useKumoToastManager,
 } from "@cloudflare/kumo";
-import { EnvelopeIcon, PlusIcon, TrashIcon } from "@phosphor-icons/react";
+import {
+	EnvelopeIcon,
+	EnvelopeSimpleIcon,
+	ListIcon,
+	PlusIcon,
+	TrashIcon,
+} from "@phosphor-icons/react";
 import { useQuery } from "@tanstack/react-query";
 import { type FormEvent, useEffect, useRef, useState } from "react";
 import { Link as RouterLink } from "react-router";
+import AllMailView from "~/components/AllMailView";
+import { usePersistentState } from "~/hooks/usePersistentState";
 import api from "~/services/api";
 import {
 	useCreateMailbox,
@@ -28,8 +36,49 @@ export function meta() {
 	return [{ title: "Agentic Inbox" }];
 }
 
+type HomeView = "mailboxes" | "all-mail";
+
+const VIEW_OPTIONS: { id: HomeView; label: string; icon: React.ReactNode }[] = [
+	{ id: "mailboxes", label: "Mailboxes", icon: <ListIcon size={14} /> },
+	{ id: "all-mail", label: "All mail", icon: <EnvelopeSimpleIcon size={14} /> },
+];
+
+function ViewToggle({
+	view,
+	onChange,
+}: {
+	view: HomeView;
+	onChange: (view: HomeView) => void;
+}) {
+	return (
+		<div
+			role="tablist"
+			className="inline-flex rounded-lg border border-kumo-line bg-kumo-base p-0.5"
+		>
+			{VIEW_OPTIONS.map((option) => (
+				<button
+					key={option.id}
+					type="button"
+					role="tab"
+					aria-selected={view === option.id}
+					onClick={() => onChange(option.id)}
+					className={`flex items-center gap-1.5 rounded-md border-0 px-3 py-1.5 text-sm font-medium cursor-pointer transition-colors ${
+						view === option.id
+							? "bg-kumo-fill text-kumo-default"
+							: "bg-transparent text-kumo-subtle hover:text-kumo-default"
+					}`}
+				>
+					{option.icon}
+					{option.label}
+				</button>
+			))}
+		</div>
+	);
+}
+
 export default function HomeRoute() {
 	const toastManager = useKumoToastManager();
+	const [view, setView] = usePersistentState<HomeView>("home:view", "mailboxes");
 	const { data: mailboxes = [], refetch: refetchMailboxes, isFetched: mailboxesFetched } = useMailboxes();
 	const createMailbox = useCreateMailbox();
 	const deleteMailbox = useDeleteMailbox();
@@ -141,11 +190,15 @@ export default function HomeRoute() {
 
 	return (
 		<div className="min-h-screen bg-kumo-recessed">
-			<div className="mx-auto max-w-2xl px-4 py-8 md:px-6 md:py-16">
+			<div
+				className={`mx-auto px-4 py-8 md:px-6 md:py-16 ${view === "all-mail" ? "max-w-3xl" : "max-w-2xl"}`}
+			>
 				<div className="mb-8">
 					<div className="flex items-center justify-between">
-						<h1 className="text-2xl font-bold text-kumo-default">Mailboxes</h1>
-						{!isConfigured && (
+						<h1 className="text-2xl font-bold text-kumo-default">
+							{view === "all-mail" ? "All mail" : "Mailboxes"}
+						</h1>
+						{!isConfigured && view === "mailboxes" && (
 							<Button
 								variant="primary"
 								icon={<PlusIcon size={16} />}
@@ -160,12 +213,19 @@ export default function HomeRoute() {
 							{domains.join(", ")}
 						</p>
 					)}
+					{accounts.length > 0 && (
+						<div className="mt-4">
+							<ViewToggle view={view} onChange={setView} />
+						</div>
+					)}
 				</div>
 
 				{isLoading ? (
 					<div className="flex justify-center py-20">
 						<Loader size="lg" />
 					</div>
+				) : accounts.length > 0 && view === "all-mail" ? (
+					<AllMailView accounts={accounts} />
 				) : accounts.length > 0 ? (
 					<div className="rounded-xl border border-kumo-line bg-kumo-base overflow-hidden">
 						{accounts.map((account, idx) => (

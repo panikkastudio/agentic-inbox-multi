@@ -18,7 +18,7 @@ import {
 } from "@phosphor-icons/react";
 import { useQueryClient } from "@tanstack/react-query";
 import { useEffect, useMemo, useRef, useState } from "react";
-import { useParams } from "react-router";
+import { useParams, useSearchParams } from "react-router";
 import { Folders } from "shared/folders";
 import { formatListDate } from "shared/dates";
 import MailboxSplitView from "~/components/MailboxSplitView";
@@ -153,6 +153,8 @@ export default function EmailListRoute() {
 		startCompose,
 	} = useUIStore();
 	const [page, setPage] = useState(1);
+	const [searchParams, setSearchParams] = useSearchParams();
+	const emailToOpen = searchParams.get("email");
 
 	const queryClient = useQueryClient();
 	const updateEmail = useUpdateEmail();
@@ -198,6 +200,21 @@ export default function EmailListRoute() {
 			setPage(1);
 		}
 	}, [mailboxId, folder, closePanel]);
+
+	// Deep link from the All mail view: /emails/inbox?email=<id> opens that email.
+	// Declared after the folder-change effect so it runs after closePanel().
+	useEffect(() => {
+		if (!emailToOpen) return;
+		selectEmail(emailToOpen);
+		setSearchParams(
+			(prev) => {
+				const next = new URLSearchParams(prev);
+				next.delete("email");
+				return next;
+			},
+			{ replace: true },
+		);
+	}, [emailToOpen, selectEmail, setSearchParams]);
 
 	const toggleStar = (e: React.MouseEvent, email: Email) => {
 		e.preventDefault();
