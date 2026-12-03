@@ -190,9 +190,7 @@ export default function HomeRoute() {
 
 	return (
 		<div className="min-h-screen bg-kumo-recessed">
-			<div
-				className={`mx-auto px-4 py-8 md:px-6 md:py-16 ${view === "all-mail" ? "max-w-3xl" : "max-w-2xl"}`}
-			>
+			<div className="mx-auto max-w-3xl px-4 py-8 md:px-6 md:py-16">
 				<div className="mb-8">
 					<div className="flex items-center justify-between">
 						<h1 className="text-2xl font-bold text-kumo-default">
