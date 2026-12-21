@@ -9,7 +9,7 @@
  * - verifyDraft: reviews draft email bodies and removes agent/system artifacts.
  */
 
-import { escapeHtml, stripHtmlToText, textToHtml } from "./email-helpers";
+import { escapeHtml, stripHtmlToText } from "./email-helpers";
 
 // ── Prompt Injection Scanner ───────────────────────────────────────
 
@@ -61,44 +61,46 @@ export async function isPromptInjection(ai: Ai, bodyHtml: string | null | undefi
 // ── Draft Verifier ─────────────────────────────────────────────────
 
 /**
- * AI-powered draft verifier.
+ * AI-powered draft verifier for autonomous agent auto-drafts.
  *
- * Reviews draft email bodies and removes agent/system artifacts that
- * leaked into the text. Uses a capable model with a precise prompt
- * that explains what the email IS so it knows what to preserve.
+ * Uses structured JSON deletion-only verification: the model returns ONLY
+ * `{ "hasArtifacts": boolean, "removeLines": string[] }`. Its prose is never
+ * used as the email body, so it can never prepend wrapper commentary, rephrase
+ * text, or flatten HTML structure.
  *
  * Key design: the quoted reply block (<blockquote>) is stripped BEFORE
- * sending to the AI and reattached AFTER, so the verifier only sees
- * the user's own reply text.
+ * sending to the AI and reattached AFTER, so the verifier only inspects
+ * the newly drafted reply text.
  */
 
-const VERIFIER_PROMPT = `You are a proofreader for outgoing business emails. You will receive the text of an email draft that was composed by an AI assistant on behalf of a human.
+const VERIFIER_PROMPT = `You are a proofreader for outgoing business email drafts composed by an AI assistant on behalf of a human.
 
-This is a REAL email being sent to a REAL person. It contains legitimate business content: URLs, links, questions, technical details, pricing info, Discord invites, docs references, etc. ALL of that is intentional and MUST be preserved exactly.
+This is a REAL email being sent to a REAL person. It contains legitimate business content: URLs, links, questions, technical details, pricing info, Discord invites, docs references, sign-offs, etc. ALL of that is intentional and MUST be kept.
 
-Your job: check if the AI assistant accidentally included any of its own internal commentary or system artifacts in the email text. These are things the AI said ABOUT the drafting process, not things meant for the recipient.
+Your job: identify ONLY lines that are internal AI commentary or system artifacts about the drafting process (NOT meant for the recipient).
 
-Examples of system artifacts to REMOVE (if present):
+Examples of system artifacts to include in "removeLines":
 - "Drafted via draft_reply to email f17c9a14-..."
-- "Draft saved." / "Draft created."  
+- "Draft saved." / "Draft created."
 - "The operator can review and send from the UI."
 - "I've drafted a reply for you to review."
 - "Called get_email to fetch the thread."
 - "[Auto-triggered]"
-- Lines containing tool function names like "draft_reply", "get_email" used as references to actions taken
-
-Examples of legitimate email content to KEEP (never remove these):
-- URLs and links (docs, Discord, API references, any https:// link)
-- Questions about the recipient's use case, volume, preferences
-- Pricing information, beta access details, technical caveats
-- Sign-off lines (the sender's name)
-- Literally everything that reads like a person talking to another person
+- Lines containing tool function names like "draft_reply" or "get_email" used as references to actions taken
 
 RULES:
-1. If the email has NO system artifacts, return it EXACTLY as-is, character for character. Do not rephrase, reformat, or "improve" anything.
-2. If you find artifacts, remove ONLY those specific lines. Keep everything else identical.
-3. When in doubt, KEEP the content. False positives (removing real content) are far worse than false negatives (leaving an artifact).
-4. Return ONLY the email text. No explanations, no "Here is the cleaned version:", no wrapper text.`;
+1. Respond with ONLY a valid JSON object matching this exact schema:
+   {"hasArtifacts": boolean, "removeLines": string[]}
+2. Copy any artifact lines verbatim from the email text into "removeLines".
+3. If the email has NO system artifacts, return:
+   {"hasArtifacts": false, "removeLines": []}
+4. When in doubt, KEEP the content and return {"hasArtifacts": false, "removeLines": []}. False positives (removing real content) are far worse than false negatives.
+5. Never rewrite, summarize, or echo the email body.`;
+
+interface VerifierVerdict {
+	hasArtifacts: boolean;
+	removeLines: string[];
+}
 
 /**
  * Split an HTML body into the reply portion and the quoted block.
@@ -115,21 +117,101 @@ function splitQuotedBlock(html: string): { reply: string; quoted: string } {
 	return { reply: html, quoted: "" };
 }
 
+function escapeRegExp(text: string): string {
+	return text.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+}
+
+function parseVerifierVerdict(raw: string): VerifierVerdict | null {
+	const trimmed = raw.trim();
+	if (!trimmed) return null;
+
+	const candidates = [trimmed];
+	const fencedMatch = trimmed.match(/```(?:json)?\s*([\s\S]*?)```/i);
+	if (fencedMatch?.[1]) {
+		candidates.push(fencedMatch[1].trim());
+	}
+	const firstBrace = trimmed.indexOf("{");
+	const lastBrace = trimmed.lastIndexOf("}");
+	if (firstBrace !== -1 && lastBrace > firstBrace) {
+		candidates.push(trimmed.slice(firstBrace, lastBrace + 1));
+	}
+
+	for (const candidate of candidates) {
+		try {
+			const parsed = JSON.parse(candidate) as Record<string, unknown>;
+			if (
+				parsed &&
+				typeof parsed === "object" &&
+				typeof parsed.hasArtifacts === "boolean" &&
+				Array.isArray(parsed.removeLines)
+			) {
+				const removeLines = parsed.removeLines
+					.filter((line): line is string => typeof line === "string" && line.trim().length > 0)
+					.map((line) => line.trim());
+				return {
+					hasArtifacts: parsed.hasArtifacts,
+					removeLines,
+				};
+			}
+		} catch {
+			// Try next candidate
+		}
+	}
+
+	return null;
+}
+
+function removeLinesFromPlainText(text: string, removeLines: string[]): string {
+	const removeSet = new Set(removeLines);
+	const remaining = text
+		.replace(/\r\n?/g, "\n")
+		.split("\n")
+		.filter((line) => !removeSet.has(line.trim()));
+
+	return remaining
+		.join("\n")
+		.replace(/\n{3,}/g, "\n\n")
+		.trim();
+}
+
+function removeLinesFromHtml(html: string, removeLines: string[]): string {
+	let updated = html;
+	for (const line of removeLines) {
+		const variants = [...new Set([line, escapeHtml(line)])];
+		for (const variant of variants) {
+			const pattern = escapeRegExp(variant);
+			// Remove standalone paragraph/div blocks containing only this artifact line
+			updated = updated.replace(
+				new RegExp(`<(p|div)\\b[^>]*>\\s*${pattern}\\s*(?:<br\\s*\\/?>)?\\s*<\\/\\1>`, "gi"),
+				"",
+			);
+			// Remove artifact lines delimited by <br> or line boundaries
+			updated = updated.replace(
+				new RegExp(`(?:^|<br\\s*\\/?>|\\n)\\s*${pattern}\\s*(?=<br\\s*\\/?>|\\n|$)`, "gi"),
+				"",
+			);
+		}
+	}
+	return updated.trim();
+}
+
 /**
- * Verify and clean a draft email body using AI.
- * Falls back to returning the original body if the AI call fails.
+ * Verify and clean an autonomous draft email body using deletion-only AI review.
+ * Never appends or rewrites text, and never flattens HTML into plain text.
+ * Falls back to returning the original body if the AI call fails or returns
+ * unparseable output.
  */
 export async function verifyDraft(ai: Ai, body: string): Promise<string> {
 	if (!body || !body.trim()) return body;
 
-	// Separate the quoted reply block so the AI only reviews the user's text
+	// Separate the quoted reply block so the AI only reviews the newly drafted text
 	const isHtml = /<[a-z][\s\S]*>/i.test(body);
-	const { reply: replyHtml, quoted: quotedBlock } = isHtml
+	const { reply: replyPart, quoted: quotedBlock } = isHtml
 		? splitQuotedBlock(body)
 		: { reply: body, quoted: "" };
 
 	// Extract plain text of just the reply portion
-	const replyText = isHtml ? stripHtmlToText(replyHtml) : replyHtml;
+	const replyText = isHtml ? stripHtmlToText(replyPart) : replyPart;
 
 	// Skip very short replies — nothing to verify
 	if (replyText.trim().length < 20) return body;
@@ -142,52 +224,50 @@ export async function verifyDraft(ai: Ai, body: string): Promise<string> {
 					{ role: "system", content: VERIFIER_PROMPT },
 					{ role: "user", content: replyText },
 				],
-				max_tokens: 4096,
+				max_tokens: 1024,
 				temperature: 0,
 			},
 		)) as { response?: string };
 
-		const cleaned = response?.response ?? null;
+		const rawOutput = response?.response ?? "";
+		const verdict = parseVerifierVerdict(rawOutput);
 
-		if (!cleaned || !cleaned.trim()) {
-			// AI returned empty — fall back to original
+		if (!verdict || !verdict.hasArtifacts || verdict.removeLines.length === 0) {
 			return body;
 		}
 
-		const cleanedTrimmed = cleaned.trim();
+		if (isHtml) {
+			const cleanedHtml = removeLinesFromHtml(replyPart, verdict.removeLines);
+			if (!cleanedHtml || cleanedHtml === replyPart.trim()) {
+				return body;
+			}
+			const cleanedPlainLength = stripHtmlToText(cleanedHtml).trim().length;
+			if (cleanedPlainLength < replyText.trim().length * 0.5) {
+				console.warn(
+					"Draft verifier removed >50% of content, falling back to original.",
+					`Original: ${replyText.trim().length} chars, Cleaned: ${cleanedPlainLength} chars`,
+				);
+				return body;
+			}
+			return `${cleanedHtml}${quotedBlock}`;
+		}
 
-		// If the AI returned something substantially similar, keep original formatting
-		if (normalizeWhitespace(cleanedTrimmed) === normalizeWhitespace(replyText)) {
+		const cleanedText = removeLinesFromPlainText(replyPart, verdict.removeLines);
+		if (!cleanedText || cleanedText === replyPart.trim()) {
 			return body;
 		}
 
-		// Safety check: if the AI removed more than 50% of the content,
-		// it's probably being too aggressive — fall back to original.
-		// This threshold balances between catching real artifacts and
-		// preventing the verifier from gutting legitimate emails.
-		if (cleanedTrimmed.length < replyText.trim().length * 0.5) {
+		if (cleanedText.length < replyText.trim().length * 0.5) {
 			console.warn(
 				"Draft verifier removed >50% of content, falling back to original.",
-				`Original: ${replyText.trim().length} chars, Cleaned: ${cleanedTrimmed.length} chars`,
+				`Original: ${replyText.trim().length} chars, Cleaned: ${cleanedText.length} chars`,
 			);
 			return body;
 		}
 
-		// The AI cleaned something — rebuild in the original format
-		if (isHtml) {
-			return `${textToHtml(cleanedTrimmed)}${quotedBlock}`;
-		}
-
-		// Plain text: reattach quoted block if any
-		return quotedBlock
-			? `${cleanedTrimmed}\n\n${quotedBlock}`
-			: cleanedTrimmed;
+		return quotedBlock ? `${cleanedText}\n\n${quotedBlock}` : cleanedText;
 	} catch (e) {
-				console.error("AI failed — returns empty body, callers may save blank draft:", (e as Error).message);
-		return "";
+		console.error("Draft verifier failed, returning original body:", (e as Error).message);
+		return body;
 	}
-}
-
-function normalizeWhitespace(s: string): string {
-	return s.replace(/\s+/g, " ").trim();
 }

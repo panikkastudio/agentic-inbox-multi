@@ -14,6 +14,11 @@ import { Folders } from "../../shared/folders";
 import type { Env } from "../types";
 import { formatQuotedDate } from "../../shared/dates";
 import {
+	decodeHtmlEntities,
+	escapeHtml,
+	stripHtmlToText,
+} from "../../shared/html";
+import {
 	isAllowedMailboxAddress,
 	normalizeEmailAddress,
 	type MailboxPolicy,
@@ -201,19 +206,7 @@ export async function resolveOriginalEmail(
 
 // ── HTML Utilities ─────────────────────────────────────────────────
 
-/**
- * Escape all five OWASP-recommended HTML special characters in plain text.
- * Safe for use in both text content and attribute contexts.
- */
-export function escapeHtml(text: string): string {
-	if (!text) return "";
-	return text
-		.replace(/&/g, "&amp;")
-		.replace(/</g, "&lt;")
-		.replace(/>/g, "&gt;")
-		.replace(/"/g, "&quot;")
-		.replace(/'/g, "&#39;");
-}
+export { decodeHtmlEntities, escapeHtml, stripHtmlToText };
 
 /**
  * Convert plain text to a simple HTML block with preserved whitespace.
@@ -224,21 +217,6 @@ export function textToHtml(text: string): string {
 	if (!text) return "";
 	const escaped = escapeHtml(text).replace(/\n/g, "<br>");
 	return `<div style="white-space:pre-wrap">${escaped}</div>`;
-}
-
-/**
- * Strip HTML tags and normalize whitespace to produce plain text.
- * Removes <style> and <script> blocks first to avoid injecting their
- * content into the output.
- */
-export function stripHtmlToText(html: string): string {
-	if (!html) return "";
-	return html
-		.replace(/<style[^>]*>[\s\S]*?<\/style>/gi, "")
-		.replace(/<script[^>]*>[\s\S]*?<\/script>/gi, "")
-		.replace(/<[^>]+>/g, " ")
-		.replace(/\s+/g, " ")
-		.trim();
 }
 
 /**

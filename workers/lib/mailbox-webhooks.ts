@@ -2,6 +2,8 @@
 // receives an email. Configured with the MAILBOX_WEBHOOKS secret, a JSON map
 // of mailbox address → webhook URL.
 
+import { stripHtmlToText } from "../../shared/html";
+
 const MAX_TEXT_LENGTH = 20_000;
 
 export interface MailboxWebhookPayload {
@@ -34,23 +36,8 @@ export function findMailboxWebhookUrl(config: string | undefined, mailboxId: str
 }
 
 export function emailBodyAsText(text: string | undefined, html: string | undefined): string {
-	const body = text?.trim() || htmlToText(html || "");
+	const body = text?.trim() || stripHtmlToText(html || "");
 	return body.length > MAX_TEXT_LENGTH ? `${body.slice(0, MAX_TEXT_LENGTH)}\n…[truncated]` : body;
-}
-
-function htmlToText(html: string): string {
-	return html
-		.replace(/<(style|script)[^>]*>[\s\S]*?<\/\1>/gi, "")
-		.replace(/<br\s*\/?>|<\/(p|div|li|tr|h[1-6])>/gi, "\n")
-		.replace(/<[^>]+>/g, "")
-		.replace(/&nbsp;/g, " ")
-		.replace(/&amp;/g, "&")
-		.replace(/&lt;/g, "<")
-		.replace(/&gt;/g, ">")
-		.replace(/&quot;/g, '"')
-		.replace(/&#39;/g, "'")
-		.replace(/\n{3,}/g, "\n\n")
-		.trim();
 }
 
 export async function postMailboxWebhook(url: string, payload: MailboxWebhookPayload): Promise<void> {

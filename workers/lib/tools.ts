@@ -112,9 +112,8 @@ export async function toolSearchEmails(
  * @param bodyInput - The reply body text. Can be plain text or HTML.
  * @param options.isPlainText - If true, body is treated as plain text and
  *   converted to HTML. If false, body is treated as HTML.
- * @param options.runVerifyDraft - If true, runs AI verifyDraft on the body.
- *   The agent and MCP both do this, but the agent does it on plain text
- *   while MCP does it on HTML.
+ * @param options.runVerifyDraft - If true, runs AI verifyDraft on the body
+ *   (used only for autonomous agent auto-drafts, never for MCP or direct sends).
  */
 export async function toolDraftReply(
 	env: Env,
@@ -291,14 +290,8 @@ export async function toolUpdateDraft(
 		return { error: "Draft not found" };
 	}
 
-	// Verify the body BEFORE deleting the old draft to prevent data loss
 	const newDraftId = crypto.randomUUID();
-	const rawBody = params.bodyHtml ?? oldDraft.body ?? "";
-	const verifiedBody = await verifyDraft(env.AI, rawBody);
-
-	if (!verifiedBody) {
-		return { error: "Draft verification failed — keeping existing draft unchanged. Please try again." };
-	}
+	const updatedBody = params.bodyHtml ?? oldDraft.body ?? "";
 
 	await stub.deleteEmail(params.draftId);
 	await stub.createEmail(
@@ -309,7 +302,7 @@ export async function toolUpdateDraft(
 			sender: mailboxId.toLowerCase(),
 			recipient: (params.to ?? oldDraft.recipient).toLowerCase(),
 			date: new Date().toISOString(),
-			body: verifiedBody,
+			body: updatedBody,
 			in_reply_to: oldDraft.in_reply_to || null,
 			email_references: oldDraft.email_references || null,
 			thread_id: oldDraft.thread_id || newDraftId,
@@ -423,17 +416,13 @@ export async function toolSendReply(
 	const { originalMsgId, references, threadId } = buildReferencesChain(originalEmail);
 	const messageId = crypto.randomUUID();
 
-	// Verify and append quoted original message
-	const sanitizedBody = await verifyDraft(env.AI, params.bodyHtml);
-	if (!sanitizedBody) {
-		return { error: "Draft verification failed — refusing to send unverified content. Please try again." };
-	}
+	// Append quoted original message without mutating the approved reply HTML
 	const quotedBlock = buildQuotedReplyBlock({
 		date: originalEmail.date,
 		sender: originalEmail.sender || params.to,
 		body: originalEmail.body ?? undefined,
 	});
-	const fullBodyHtml = sanitizedBody + quotedBlock;
+	const fullBodyHtml = params.bodyHtml + quotedBlock;
 
 	let sentMessageId: string;
 	try {
@@ -498,18 +487,13 @@ export async function toolSendEmail(
 
 	const messageId = crypto.randomUUID();
 
-	const sanitizedBody = await verifyDraft(env.AI, params.bodyHtml);
-	if (!sanitizedBody) {
-		return { error: "Draft verification failed — refusing to send unverified content. Please try again." };
-	}
-
 	let sentMessageId: string;
 	try {
 		({ messageId: sentMessageId } = await sendEmail(env.EMAIL, {
 			to: params.to,
 			from: mailboxId,
 			subject: params.subject,
-			html: sanitizedBody,
+			html: params.bodyHtml,
 		}));
 	} catch (e) {
 		console.error("Email send failed:", describeSendError(e));
@@ -524,7 +508,7 @@ export async function toolSendEmail(
 			sender: mailboxId.toLowerCase(),
 			recipient: params.to.toLowerCase(),
 			date: new Date().toISOString(),
-			body: sanitizedBody,
+			body: params.bodyHtml,
 			in_reply_to: null,
 			email_references: null,
 			thread_id: messageId,
